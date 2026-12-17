@@ -1,5 +1,6 @@
 """Tests for buxfer_server. Run with: python -m pytest tests/ -v"""
 import asyncio
+import json
 import os
 import sys
 from unittest.mock import AsyncMock, patch
@@ -20,11 +21,11 @@ def run(coro):
 # === fmt_amount ===
 
 def test_fmt_amount_float():
-    assert buxfer_server.fmt_amount(1234.5) == "$1,234.50"
+    assert buxfer_server.fmt_amount(1234.5) == "1,234.50"
 
 
 def test_fmt_amount_string():
-    assert buxfer_server.fmt_amount("1234.5") == "$1,234.50"
+    assert buxfer_server.fmt_amount("1234.5") == "1,234.50"
 
 
 def test_fmt_amount_garbage():
@@ -92,7 +93,7 @@ def test_set_transaction_create_string_amount_response():
     with patch.object(buxfer_server, "make_buxfer_request", AsyncMock(return_value=mock_result)):
         out = run(buxfer_server.tx_set_transaction(description="Coffee", amount="4.50", account_name="Cash"))
     assert "✅" in out
-    assert "$4.50" in out
+    assert "Amount: -4.50" in out
 
 
 def test_set_transaction_create_api_error():
@@ -140,8 +141,9 @@ def test_tx_accounts_string_balance():
     ]}}
     with patch.object(buxfer_server, "make_buxfer_request", AsyncMock(return_value=mock_result)):
         out = run(buxfer_server.tx_accounts())
-    assert "$100.25" in out
-    assert "Total Balance: $150.25" in out
+    assert "Balance: 100.25" in out
+    assert "$" not in out
+    assert "Total" not in out  # balances may be in different currencies
 
 
 # === txTransactions ===
@@ -154,7 +156,7 @@ def test_tx_transactions_single_page():
     with patch.object(buxfer_server, "make_buxfer_request", AsyncMock(return_value=mock_result)):
         out = run(buxfer_server.tx_transactions())
     assert "Coffee" in out
-    assert "$4.50" in out
+    assert "Amount: -4.50" in out
 
 
 def test_tx_transactions_untagged_filter():
@@ -183,3 +185,63 @@ def test_tx_transactions_type_filter_paginates():
         out = run(buxfer_server.tx_transactions(transaction_type="expense"))
     assert call_count["n"] == 2  # 150 txns -> 2 pages
     assert "Page1" in out and "Page2" in out
+
+
+def test_tx_transactions_raw_keeps_every_field():
+    """raw=True passes through fields the text formatter does not know about."""
+    txn = {"id": 1, "description": "Test transfer", "amount": 100.0, "type": "transfer",
+           "someUnknownField": {"id": 9, "name": "Elsewhere"}}
+    mock_result = {"response": {"numTransactions": 1, "transactions": [txn]}}
+    with patch.object(buxfer_server, "make_buxfer_request", AsyncMock(return_value=mock_result)):
+        single = json.loads(run(buxfer_server.tx_transactions(raw=True)))
+        filtered = json.loads(run(buxfer_server.tx_transactions(transaction_type="transfer", raw=True)))
+    assert single["transactions"] == [txn]
+    assert filtered["transactions"] == [txn]
+
+
+# === transfers ===
+
+TRANSFER = {"id": 5, "description": "Test transfer", "amount": 100.0, "type": "transfer",
+            "fromAccount": {"id": 1, "name": "Checking"}, "toAccount": {"id": 2, "name": "Savings"}}
+
+
+def test_transfer_shows_both_accounts():
+    out = buxfer_server.format_transaction(TRANSFER)
+    assert "Account: Checking --> Savings" in out
+    assert "Amount: 100.00" in out
+
+
+def test_set_transaction_create_transfer():
+    req = AsyncMock(return_value={"response": TRANSFER})
+    with patch.object(buxfer_server, "make_buxfer_request", req):
+        out = run(buxfer_server.tx_set_transaction(
+            description="x", amount="5", transaction_type="transfer",
+            from_account_id="1", to_account_id="2"))
+        data = req.call_args.kwargs["data"]
+        assert (data["fromAccountId"], data["toAccountId"]) == ("1", "2")
+        assert "accountId" not in data
+        assert "Checking --> Savings" in out
+
+
+def test_set_transaction_create_transfer_with_only_account_id():
+    req = AsyncMock(return_value={"response": {"id": 6, "type": "transfer"}})
+    with patch.object(buxfer_server, "make_buxfer_request", req):
+        out = run(buxfer_server.tx_set_transaction(
+            description="x", amount="5", transaction_type="transfer", account_id="1"))
+    data = req.call_args.kwargs["data"]
+    assert "✅" in out
+    assert (data["type"], data["accountId"]) == ("transfer", "1")
+    assert "fromAccountId" not in data and "toAccountId" not in data
+
+
+def test_set_transaction_rejects_bad_transfer_accounts():
+    req = AsyncMock()
+    base = {"description": "x", "amount": "5"}
+    with patch.object(buxfer_server, "make_buxfer_request", req):
+        for extra in (
+            {"transaction_type": "transfer", "from_account_id": "1"},
+            {"from_account_id": "1", "to_account_id": "2"},
+            {"transaction_id": "7", "account_id": "1", "to_account_id": "2"},
+        ):
+            assert "❌" in run(buxfer_server.tx_set_transaction(**base, **extra))
+    req.assert_not_called()

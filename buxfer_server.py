@@ -2,6 +2,7 @@
 """
 Simple Buxfer MCP Server - Manage your Buxfer transactions and accounts
 """
+import json
 import os
 import sys
 import asyncio
@@ -27,11 +28,31 @@ BUXFER_TOKEN = os.environ.get("BUXFER_TOKEN", "")
 # === UTILITY FUNCTIONS ===
 
 def fmt_amount(value):
-    """Format a monetary value, tolerating string amounts from the API."""
+    """Format a monetary value, tolerating string amounts from the API.
+
+    No currency symbol: the API does not say which currency an account is in.
+    """
     try:
-        return f"${float(value):,.2f}"
+        return f"{float(value):,.2f}"
     except (TypeError, ValueError):
         return str(value)
+
+def signed_amount(txn):
+    """Amount as Buxfer's UI shows it: the API sends expenses unsigned, the UI shows them negative."""
+    amount = txn.get("amount", 0)
+    if txn.get("type") == "expense":
+        try:
+            return -float(amount)
+        except (TypeError, ValueError):
+            pass
+    return amount
+
+def format_txn_account(txn):
+    """Account name, or 'From --> To' for transfers (which have no accountName)."""
+    source, target = txn.get("fromAccount"), txn.get("toAccount")
+    if source or target:
+        return f"{(source or {}).get('name', 'Unknown')} --> {(target or {}).get('name', 'Unknown')}"
+    return txn.get("accountName", "Unknown")
 
 def format_account(account):
     """Format a single account for display."""
@@ -41,15 +62,14 @@ def format_account(account):
 
 def format_transaction(txn):
     """Format a single transaction for display."""
-    amount = txn.get("amount", 0)
     txn_type = txn.get("type", "unknown")
     status = txn.get("status", "")
     tags = txn.get("tags", "")
-    account_name = txn.get("accountName", "Unknown")
+    account_name = format_txn_account(txn)
     
     result = f"• {txn.get('description', 'No description')} ({txn.get('date', 'No date')})\n"
     result += f"  ID: {txn.get('id', 'N/A')}\n"
-    result += f"  Type: {txn_type} | Amount: {fmt_amount(amount)}\n"
+    result += f"  Type: {txn_type} | Amount: {fmt_amount(signed_amount(txn))}\n"
     result += f"  Account: {account_name}"
     
     if status:
@@ -108,10 +128,10 @@ def format_saved_transaction(txn, heading, fallback_id="N/A"):
     response_text = f"✅ {heading}\n\n"
     response_text += f"ID: {txn.get('id', fallback_id)}\n"
     response_text += f"Description: {txn.get('description', 'N/A')}\n"
-    response_text += f"Amount: {fmt_amount(txn.get('amount', 0))}\n"
+    response_text += f"Amount: {fmt_amount(signed_amount(txn))}\n"
     response_text += f"Type: {txn.get('type', 'N/A')}\n"
     response_text += f"Date: {txn.get('date', 'N/A')}\n"
-    response_text += f"Account: {txn.get('accountName', 'N/A')}\n"
+    response_text += f"Account: {format_txn_account(txn)}\n"
     response_text += f"Status: {txn.get('status', 'N/A')}"
 
     if txn.get('tags'):
@@ -120,11 +140,14 @@ def format_saved_transaction(txn, heading, fallback_id="N/A"):
     return response_text
 
 @mcp.tool(name="txSetTransaction")
-async def tx_set_transaction(transaction_id: str = "", description: str = "", amount: str = "", account_id: str = "", account_name: str = "", date: str = "", tags: str = "", transaction_type: str = "", status: str = "") -> str:
-    """Create or change a Buxfer transaction; transaction_id decides. With transaction_id, only the fields you pass are changed (leave others empty to keep them; account_name is not accepted, use account_id). Without it, a new transaction is made: description, amount and account_id or account_name are required, transaction_type defaults to expense (expense/income/transfer/loan/etc) and status to cleared (cleared/pending). Date is YYYY-MM-DD."""
+async def tx_set_transaction(transaction_id: str = "", description: str = "", amount: str = "", account_id: str = "", account_name: str = "", date: str = "", tags: str = "", transaction_type: str = "", status: str = "", from_account_id: str = "", to_account_id: str = "") -> str:
+    """Create or change a Buxfer transaction; transaction_id decides. With transaction_id, only the fields you pass are changed (leave others empty to keep them; account_name is not accepted, use account_id). Without it, a new transaction is made: description, amount and account_id or account_name are required, transaction_type defaults to expense (expense/income/transfer/loan/etc) and status to cleared (cleared/pending). For a transfer between two accounts, pass both from_account_id and to_account_id instead of account_id/account_name; account_id/account_name alone also works, leaving the other side unset. Date is YYYY-MM-DD."""
     logger.info(f"Setting transaction: {transaction_id or description}")
 
     try:
+        if (from_account_id or to_account_id) and (account_id or account_name):
+            return "❌ Error: Use from_account_id/to_account_id for transfers, or account_id/account_name otherwise, not both"
+
         if transaction_id:
             if account_name:
                 return "❌ Error: account_name only applies when creating; pass account_id to move a transaction"
@@ -137,6 +160,10 @@ async def tx_set_transaction(transaction_id: str = "", description: str = "", am
                 data["amount"] = amount
             if account_id:
                 data["accountId"] = account_id
+            if from_account_id:
+                data["fromAccountId"] = from_account_id
+            if to_account_id:
+                data["toAccountId"] = to_account_id
             if date:
                 data["date"] = date
             if tags:
@@ -158,7 +185,12 @@ async def tx_set_transaction(transaction_id: str = "", description: str = "", am
             return "❌ Error: Description is required"
         if not amount:
             return "❌ Error: Amount is required"
-        if not account_id and not account_name:
+        if from_account_id or to_account_id:
+            if transaction_type != "transfer":
+                return "❌ Error: from_account_id/to_account_id only apply to transfers; set transaction_type to transfer"
+            if not from_account_id or not to_account_id:
+                return "❌ Error: Provide both from_account_id and to_account_id, or just account_id for a one-sided transfer"
+        elif not account_id and not account_name:
             return "❌ Error: Either account_id or account_name is required"
 
         data = {
@@ -172,6 +204,10 @@ async def tx_set_transaction(transaction_id: str = "", description: str = "", am
             data["accountId"] = account_id
         if account_name:
             data["accountName"] = account_name
+        if from_account_id:
+            data["fromAccountId"] = from_account_id
+        if to_account_id:
+            data["toAccountId"] = to_account_id
         if date:
             data["date"] = date
         if tags:
@@ -205,16 +241,8 @@ async def tx_accounts() -> str:
             for account in accounts:
                 response_text += format_account(account) + "\n\n"
             
-            # Calculate total balance
-            total_balance = 0.0
-            for acc in accounts:
-                try:
-                    total_balance += float(acc.get("balance", 0))
-                except (TypeError, ValueError):
-                    pass
-            response_text += f"**Total Balance: {fmt_amount(total_balance)}**"
-            
-            return response_text
+            # No grand total: accounts may be in different currencies
+            return response_text.rstrip()
         
         return "❌ Error: Unexpected response format from Buxfer API"
         
@@ -224,6 +252,16 @@ async def tx_accounts() -> str:
 
 MAX_AUTO_PAGES = 60  # safety cap when auto-paginating client-side filters (~6000 txns)
 MAX_DISPLAY = 200    # cap on how many transactions to render in one response
+
+def format_raw_transactions(transactions, num_total, truncated=False):
+    """Render transactions exactly as Buxfer returned them, with every field."""
+    return json.dumps({
+        "numTransactions": num_total,
+        "returned": min(len(transactions), MAX_DISPLAY),
+        "matching": len(transactions),
+        "scanTruncated": truncated,
+        "transactions": transactions[:MAX_DISPLAY],
+    }, indent=2, ensure_ascii=False)
 
 async def fetch_all_transactions(params):
     """Fetch all pages for the given server-side filters. Returns (transactions, num_total, truncated)."""
@@ -249,8 +287,8 @@ async def fetch_all_transactions(params):
     return transactions, num_total, total_pages > MAX_AUTO_PAGES
 
 @mcp.tool(name="txTransactions")
-async def tx_transactions(account_id: str = "", account_name: str = "", tag_name: str = "", start_date: str = "", end_date: str = "", month: str = "", status: str = "", transaction_type: str = "", untagged: bool = False, page: str = "1") -> str:
-    """Get transactions from Buxfer with optional filters: account_id, account_name, tag_name, start_date (YYYY-MM-DD), end_date (YYYY-MM-DD), month (e.g. 'jan 2024'), status (pending/cleared/reconciled), transaction_type (e.g. expense/income/transfer), untagged (true to show only transactions with no tags), page number for pagination. When transaction_type or untagged is set, all pages in the date range are fetched and filtered (scope with a date range for best results)."""
+async def tx_transactions(account_id: str = "", account_name: str = "", tag_name: str = "", start_date: str = "", end_date: str = "", month: str = "", status: str = "", transaction_type: str = "", untagged: bool = False, page: str = "1", raw: bool = False) -> str:
+    """Get transactions from Buxfer with optional filters: account_id, account_name, tag_name, start_date (YYYY-MM-DD), end_date (YYYY-MM-DD), month (e.g. 'jan 2024'), status (pending/cleared/reconciled), transaction_type (e.g. expense/income/transfer), untagged (true to show only transactions with no tags), page number for pagination. When transaction_type or untagged is set, all pages in the date range are fetched and filtered (scope with a date range for best results). Set raw to true to get the unmodified Buxfer JSON with every field."""
     logger.info("Fetching transactions")
 
     try:
@@ -304,12 +342,9 @@ async def tx_transactions(account_id: str = "", account_name: str = "", tag_name
             if not transactions:
                 return "ℹ️ No transactions found matching your criteria"
 
-            total_amount = 0.0
-            for t in transactions:
-                try:
-                    total_amount += float(t.get("amount", 0))
-                except (TypeError, ValueError):
-                    pass
+            if raw:
+                return format_raw_transactions(transactions, num_total, truncated)
+
             response_text = f"📋 **Buxfer Transactions** ({len(transactions)} matching, scanned {num_total} total)\n\n"
             if filters_applied:
                 response_text += f"**Filters:** {', '.join(filters_applied)}\n\n"
@@ -321,8 +356,8 @@ async def tx_transactions(account_id: str = "", account_name: str = "", tag_name
             if len(transactions) > MAX_DISPLAY:
                 response_text += f"…and {len(transactions) - MAX_DISPLAY} more (showing first {MAX_DISPLAY}).\n\n"
 
-            response_text += f"**Total matching amount: ${total_amount:,.2f}**"
-            return response_text
+            # No total: accounts may be in different currencies
+            return response_text.rstrip()
 
         # Default: single-page behavior
         if page:
@@ -336,6 +371,9 @@ async def tx_transactions(account_id: str = "", account_name: str = "", tag_name
 
             if not transactions:
                 return "ℹ️ No transactions found matching your criteria"
+
+            if raw:
+                return format_raw_transactions(transactions, num_total)
 
             current_page = int(page) if page else 1
             response_text = f"📋 **Buxfer Transactions** (Page {current_page}, {len(transactions)} of {num_total} total)\n\n"

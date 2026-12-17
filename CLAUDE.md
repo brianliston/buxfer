@@ -46,7 +46,7 @@ POST https://www.buxfer.com/api/transaction_add?token=YOUR_TOKEN
 - Returns formatted confirmation with transaction details
 
 **Validation**:
-- Requires: description, amount, account identifier
+- Requires: description, amount, account identifier (transfers: either that, or both `from_account_id` and `to_account_id`)
 - Amount can be string (API handles conversion)
 - Date format: YYYY-MM-DD
 - Status: cleared or pending
@@ -59,7 +59,7 @@ POST https://www.buxfer.com/api/transaction_add?token=YOUR_TOKEN
 **Key Features**:
 - No parameters needed
 - Returns all accounts with IDs, names, banks, balances
-- Calculates and displays total balance across accounts
+- No currency symbol or grand total: the API does not give currencies, and accounts may differ
 - Shows last sync timestamp for connected accounts
 
 **Response Format**:
@@ -78,6 +78,9 @@ POST https://www.buxfer.com/api/transaction_add?token=YOUR_TOKEN
 - Pagination support (100 transactions per page)
 - Flexible date ranges (start/end or month)
 - Status filtering (pending/cleared/reconciled)
+- Transfers show as `From --> To`; expenses show as negative
+- `raw=true` returns the unmodified Buxfer JSON
+- The API does not return the memo or URL seen in the Buxfer web UI
 
 **Filter Combinations**:
 - Account + Date Range
