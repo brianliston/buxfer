@@ -14,6 +14,7 @@ import sys
 import time
 
 import credentials
+import default_browser
 
 LOGIN_URL = "https://www.buxfer.com/login"
 SESSION_URL = "https://www.buxfer.com/apix/session"
@@ -47,14 +48,22 @@ def first_line(e):
 
 
 def launch(p):
-    """Open the installed Chrome, else Playwright's own Chromium. Raises with both reasons."""
-    try:  # the person's installed Chrome: no extra browser download
-        return p.chromium.launch(channel="chrome", headless=False)
-    except Exception as chrome_error:
+    """Open a browser Playwright can drive: the default browser if Chromium-based
+    (Brave, Chrome, Edge, ...), then Chrome, then Edge, then Playwright's Chromium.
+    Every attempt uses a fresh, temporary profile. Raises with each reason."""
+    attempts = []
+    default_exe = default_browser.chromium_default_browser()
+    if default_exe:
+        attempts.append(("default browser", {"executable_path": default_exe}))
+    attempts += [("Chrome", {"channel": "chrome"}), ("Edge", {"channel": "msedge"}),
+                 ("Playwright Chromium", {})]
+    errors = []
+    for name, options in attempts:
         try:
-            return p.chromium.launch(headless=False)  # needs: playwright install chromium
-        except Exception as chromium_error:
-            raise RuntimeError(f"Chrome: {first_line(chrome_error)} | Chromium: {first_line(chromium_error)}") from None
+            return p.chromium.launch(headless=False, **options)
+        except Exception as e:
+            errors.append(f"{name}: {first_line(e)}")
+    raise RuntimeError(" | ".join(errors))
 
 
 def main():
@@ -71,8 +80,8 @@ def main():
         try:
             browser = launch(p)
         except Exception as e:
-            return result(False, f"Couldn't open a browser ({e}). Install Google Chrome, "
-                                 "or run: .venv/bin/playwright install chromium")
+            return result(False, f"Couldn't open a browser ({e}). Use a Chromium-based browser "
+                                 "(Brave, Chrome, Edge) or run: .venv/bin/playwright install chromium")
         context = browser.new_context()  # fresh, temporary profile
         page = context.new_page()
         page.goto(LOGIN_URL)
