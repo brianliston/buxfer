@@ -1,7 +1,7 @@
 # BUXFER MCP SERVER - CLAUDE INTEGRATION GUIDE
 
 ## Overview
-This MCP server provides Claude with the ability to manage Buxfer financial transactions and accounts through five tools: txSetTransaction, txAccounts, txTransactions, txBudgets, and txTags. Tool names follow the admin repo's connector standard (`docs/connector-tool-names.md`): a read is `tx` + a plural noun, and a write is one create-or-change `txSet<Thing>` where the key decides. The server uses token-based authentication and communicates with the Buxfer API via HTTPS.
+This MCP server provides Claude with the ability to manage Buxfer financial transactions and accounts through seven tools: txSetTransaction, txAccounts, txTransactions, txBudgets, txTags, txRules and txSetSession. Tool names follow the admin repo's connector standard (`docs/connector-tool-names.md`): a read is `tx` + a plural noun, and a write is one create-or-change `txSet<Thing>` where the key decides. The server uses the public Buxfer API with a token, plus Buxfer's private website API (`/apix`, read-only) with a website session for rules and transaction details. Both credentials live in the OS keyring (`credentials.py`), with environment variables as a fallback. See docs/private-api.md and docs/design-signin.md. Rules for changes here: never read, store or log the Buxfer password, session cookie or token; private-API calls stay in `buxfer_apix.py`; a missing or expired website session must never break the public-API tools.
 
 ## Architecture
 
@@ -80,7 +80,7 @@ POST https://www.buxfer.com/api/transaction_add?token=YOUR_TOKEN
 - Status filtering (pending/cleared/reconciled)
 - Transfers show as `From --> To`; expenses show as negative
 - `raw=true` returns the unmodified Buxfer JSON
-- The API does not return the memo or URL seen in the Buxfer web UI
+- The public API does not return the memo seen in the Buxfer web UI; `details=true` adds it (with currency, split and attachment flags) from the private API
 
 **Filter Combinations**:
 - Account + Date Range

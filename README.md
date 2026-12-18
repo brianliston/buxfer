@@ -9,7 +9,10 @@ A Model Context Protocol (MCP) server for managing [Buxfer](https://www.buxfer.c
 - **List Accounts**: View all your Buxfer accounts with current balances and sync status.
 - **List Transactions**: Query your transaction history with powerful filters (date, tag, account, status).
 - **List Budgets & Tags**: View your budgets and transaction tags.
-- **Secure Authentication**: Uses token-based authentication stored locally.
+- **List Rules**: Read your Buxfer auto-categorisation rules (filters and actions), optionally searching by supplier or tag.
+- **Transaction Details**: Add each transaction's memo, currency, split and attachment flags to a listing.
+- **Website Sign-in**: Claude can open a Buxfer sign-in window for you; you sign in yourself and the session is kept in your OS keychain.
+- **Secure Authentication**: The API token and website session are kept in the OS keychain (macOS Keychain, Windows Credential Manager, Linux Secret Service), with environment variables as a fallback.
 
 ## Prerequisites
 
@@ -70,6 +73,18 @@ Add the following to the `mcpServers` object. Replace `YOUR_BUXFER_TOKEN` with t
 }
 ```
 
+### Optional: keep the token in your keychain
+
+When the server starts with `BUXFER_TOKEN` set and the `keyring` package installed, it copies the token into your OS keychain (service `buxfer-mcp`, entry `api-token`) and logs that the `BUXFER_TOKEN` line can be removed from the config. After that the token is read from the keychain only.
+
+### Optional: website sign-in (rules and transaction details)
+
+Rules, memos, currencies and split flags come from Buxfer's website, not its public API, so they need a website session. Ask Claude to "sign in to Buxfer" (tool `txSetSession`). A Chrome window opens on Buxfer's login page; sign in there yourself. The window closes and the session is saved in your keychain (entry `web-session`). Your password is never read or stored. When the session expires, the rules tool asks you to sign in again; the other tools keep working with the API token.
+
+The window uses your installed Google Chrome. Without Chrome, run `playwright install chromium` once in the server's environment. On a machine without a keychain you can set `BUXFER_SESSION_COOKIE` instead (plain text, not recommended).
+
+See [docs/private-api.md](docs/private-api.md) for how Buxfer's website API works, and [docs/design-signin.md](docs/design-signin.md) for the design.
+
 ### 4. Restart Claude Desktop
 
 Completely quit and restart the Claude Desktop application for the changes to take effect.
@@ -98,6 +113,12 @@ Once installed, you can interact with your Buxfer data using natural language in
 -   "Add the tag 'travel' to transaction 12345"
 -   "Mark transaction 12345 as cleared"
 
+### Rules and Details
+
+-   "Sign in to Buxfer"
+-   "Which Buxfer rules tag my electricity bills?"
+-   "Show last month's utility transactions with their memos"
+
 ### Viewing Transactions
 
 -   "Show me my recent transactions"
@@ -110,14 +131,16 @@ Once installed, you can interact with your Buxfer data using natural language in
 | Problem | Solution |
 | :--- | :--- |
 | **Server not showing up** | Restart Claude Desktop. Check `claude_desktop_config.json` syntax. Verify the `command` and `args` paths are absolute and correct. |
-| **"BUXFER_TOKEN not set"** | Check the config file. Ensure `BUXFER_TOKEN` is set under `env`. Verify token validity. |
+| **"No Buxfer API token"** | Set `BUXFER_TOKEN` in the config (it moves to the keychain on next start), or add it to the keychain yourself. Verify token validity. |
+| **"Not signed in to Buxfer's website"** | Ask Claude to sign in to Buxfer (`txSetSession`). Only rules and transaction details need this. |
 | **Connection Refused** | Check your internet connection. |
 | **Module not found** | Ensure dependencies are installed (`pip install -r requirements.txt`) into the Python interpreter referenced by `command`. |
 
 ## Security
 
--   **Token Safety**: Your Buxfer token is sensitive. Never share it or commit it to version control.
--   **Local Storage**: The token is stored only in your local Claude configuration.
+-   **Token Safety**: Your Buxfer token and website session are sensitive. Never share them or commit them to version control.
+-   **Local Storage**: Both are kept in your OS keychain when available; otherwise only in your local Claude configuration.
+-   **No Passwords**: The server never reads or stores your Buxfer password. You type it into Buxfer's own page.
 -   **HTTPS**: All communication with Buxfer is encrypted via HTTPS.
 
 ## Running Tests

@@ -129,7 +129,7 @@ def test_set_transaction_key_decides_endpoint():
 
 def test_tool_names_follow_connector_standard():
     names = {t.name for t in run(buxfer_server.mcp.list_tools())}
-    assert names == {"txSetTransaction", "txAccounts", "txTransactions", "txBudgets", "txTags"}
+    assert names == {"txSetTransaction", "txAccounts", "txTransactions", "txBudgets", "txTags", "txRules", "txSetSession"}
 
 
 # === txAccounts ===
