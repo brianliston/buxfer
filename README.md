@@ -81,7 +81,7 @@ When the server starts with `BUXFER_TOKEN` set and the `keyring` package install
 
 Rules, memos, currencies and split flags come from Buxfer's website, not its public API, so they need a website session. Ask Claude to "sign in to Buxfer" (tool `txSetSession`). A browser window opens on Buxfer's login page; sign in there yourself. The window closes and the session is saved in your keychain (entry `web-session`). Your password is never read or stored. When the session expires, the rules tool asks you to sign in again; the other tools keep working with the API token.
 
-The window uses your default browser if it is Chromium-based (Brave, Chrome, Edge, Vivaldi, Arc, Opera), otherwise Chrome or Edge if installed, always with a fresh, empty profile. With only Safari or Firefox, run `.venv/bin/playwright install chromium` once in the server's environment. On a machine without a keychain you can set `BUXFER_SESSION_COOKIE` instead (plain text, not recommended).
+The window uses Playwright's own Chromium if installed (`.venv/bin/playwright install chromium`, recommended: it never tries to update itself, which macOS may block with a "python3 was prevented from modifying" notice). Otherwise it uses your default browser if it is Chromium-based (Brave, Chrome, Edge, Vivaldi, Arc, Opera), then Chrome or Edge, always with a fresh, empty profile. With only Safari or Firefox, install Playwright's Chromium. On a machine without a keychain you can set `BUXFER_SESSION_COOKIE` instead (plain text, not recommended).
 
 See [docs/private-api.md](docs/private-api.md) for how Buxfer's website API works, and [docs/design-signin.md](docs/design-signin.md) for the design.
 

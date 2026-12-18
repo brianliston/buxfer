@@ -70,17 +70,24 @@ def _playwright(fail_names):
     return p
 
 
-def test_launch_prefers_default_browser():
+def test_launch_prefers_playwright_chromium():
     with patch.object(default_browser, "chromium_default_browser", return_value="/Apps/Brave"):
-        assert buxfer_login.launch(_playwright(set()))[:2] == ("/Apps/Brave", "default browser (/Apps/Brave)")
+        browser, name, skipped = buxfer_login.launch(_playwright(set()))
+    assert (browser, name, skipped) == ("bundled", "Playwright Chromium", [])
+
+
+def test_launch_uses_default_browser_without_playwright_chromium():
+    with patch.object(default_browser, "chromium_default_browser", return_value="/Apps/Brave"):
+        browser, name, skipped = buxfer_login.launch(_playwright({"bundled"}))
+    assert (browser, name) == ("/Apps/Brave", "default browser (/Apps/Brave)")
+    assert skipped[0].startswith("Playwright Chromium: RuntimeError: bundled missing")
 
 
 def test_launch_falls_back_in_order():
     with patch.object(default_browser, "chromium_default_browser", return_value=None):
-        browser, name, skipped = buxfer_login.launch(_playwright({"chrome", "msedge"}))
-    assert (browser, name) == ("bundled", "Playwright Chromium")
+        browser, name, skipped = buxfer_login.launch(_playwright({"bundled", "chrome"}))
+    assert (browser, name) == ("msedge", "Edge")
     assert skipped[0] == "default browser: not Chromium-based or not found"
-    assert skipped[1].startswith("Chrome: RuntimeError: chrome missing")
 
 
 def test_launch_reports_every_reason():

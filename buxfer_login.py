@@ -48,16 +48,19 @@ def first_line(e):
 
 
 def launch(p):
-    """Open a browser Playwright can drive: the default browser if Chromium-based
-    (Brave, Chrome, Edge, ...), then Chrome, then Edge, then Playwright's Chromium.
-    Every attempt uses a fresh, temporary profile. Returns (browser, name, skipped);
-    raises with each reason if none opens."""
-    attempts = []
+    """Open a browser Playwright can drive, always with a fresh, temporary profile:
+    Playwright's own Chromium if installed, else the default browser if it is
+    Chromium-based (Brave, Chrome, Edge, ...), else Chrome, else Edge.
+
+    Playwright's Chromium comes first because it has no auto-updater: an installed
+    browser launched from Python may try to update itself, which macOS's App
+    Management protection blocks with a "python3 was prevented from modifying"
+    notice. Returns (browser, name, skipped); raises with each reason if none opens."""
+    attempts = [("Playwright Chromium", {})]
     default_exe = default_browser.chromium_default_browser()
     if default_exe:
         attempts.append((f"default browser ({default_exe})", {"executable_path": default_exe}))
-    attempts += [("Chrome", {"channel": "chrome"}), ("Edge", {"channel": "msedge"}),
-                 ("Playwright Chromium", {})]
+    attempts += [("Chrome", {"channel": "chrome"}), ("Edge", {"channel": "msedge"})]
     errors = [] if default_exe else ["default browser: not Chromium-based or not found"]
     for name, options in attempts:
         try:

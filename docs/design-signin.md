@@ -26,7 +26,7 @@ There are two independent credentials:
 A write tool by the connector naming standard: it creates or replaces the website session.
 
 1. The tool starts `buxfer_login.py` as a separate process (so the MCP stdio stream is never touched).
-2. That script uses Playwright to open a visible browser window (the default browser if Chromium-based, found by `default_browser.py`; then Chrome; then Edge; then Playwright's Chromium) on `https://www.buxfer.com/login`, in a fresh, temporary profile.
+2. That script uses Playwright to open a visible browser window (Playwright's Chromium if installed, since it has no auto-updater for macOS App Management to block; then the default browser if Chromium-based, found by `default_browser.py`; then Chrome; then Edge) on `https://www.buxfer.com/login`, in a fresh, temporary profile.
 3. The person signs in, including any captcha or MFA.
 4. The script polls `GET /apix/session` with the window's cookies until it returns a user id (up to 5 minutes), then saves the `buxfer.com` cookies as one `Cookie` header in the keyring and closes the window.
 5. The tool reports success, or the reason it stopped (closed window, timeout, Playwright missing).
