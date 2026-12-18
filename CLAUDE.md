@@ -1,7 +1,7 @@
 # BUXFER MCP SERVER - CLAUDE INTEGRATION GUIDE
 
 ## Overview
-This MCP server provides Claude with the ability to manage Buxfer financial transactions and accounts through five tools: txSetTransaction, txAccounts, txTransactions, txBudgets, and txTags. Tool names follow the admin repo's connector standard (`docs/connector-tool-names.md`): a read is `tx` + a plural noun, and a write is one create-or-change `txSet<Thing>` where the key decides. The server uses token-based authentication and communicates with the Buxfer API via HTTPS.
+This MCP server provides Claude with the ability to manage Buxfer financial transactions and accounts through seven tools: txSetTransaction, txAccounts, txTransactions, txBudgets, txTags, txRules and txSetSession. Tool names follow the admin repo's connector standard (`docs/connector-tool-names.md`): a read is `tx` + a plural noun, and a write is one create-or-change `txSet<Thing>` where the key decides. The server uses the public Buxfer API with a token, plus Buxfer's private website API (`/apix`, read-only) with a website session for rules and transaction details. Both credentials live in the OS keyring (`credentials.py`), with environment variables as a fallback. See docs/private-api.md and docs/design-signin.md. Rules for changes here: never read, store or log the Buxfer password, session cookie or token; private-API calls stay in `buxfer_apix.py`; a missing or expired website session must never break the public-API tools.
 
 ## Architecture
 
@@ -13,19 +13,17 @@ This MCP server provides Claude with the ability to manage Buxfer financial tran
 - **Transport**: stdio (standard input/output)
 
 ### Security Features
-- **Token Authentication**: Uses pre-obtained Buxfer API token
-- **Environment Variables**: Credentials stored securely in Claude config
+- **Keyring Credentials**: API token and website session in the OS keyring (`credentials.py`); `BUXFER_TOKEN` / `BUXFER_SESSION_COOKIE` env vars are a plain-text fallback
+- **No Password Handling**: the server never reads or stores the Buxfer password; the person types it into Buxfer's own page (`buxfer_login.py`)
 - **HTTPS Only**: All API communications encrypted
-- **No Password Storage**: Only ephemeral tokens used
 
 ## Implementation Details
 
 ### Authentication Flow
-1. User obtains token via POST to `/api/login` with credentials
-2. Token stored in Claude Desktop config as environment variable
-3. Server reads token from `BUXFER_TOKEN` environment variable
-4. Token appended as query parameter to all API requests
-5. Buxfer validates token server-side for each request
+1. User obtains a token via POST to `/api/login` (README step 4) and saves it in the OS keyring (service `buxfer-mcp`, entry `api-token`)
+2. Server reads it on every request (so keyring changes apply without a restart) from the keyring, else from `BUXFER_TOKEN` (copied into the keyring once on start when possible)
+3. Token appended as query parameter to all public API requests
+4. Website session: `txSetSession` runs `buxfer_login.py` in its own process; it opens a Playwright browser window, waits for `GET /apix/session` to succeed, and saves the cookies to the keyring (entry `web-session`). `buxfer_apix.py` sends them as a `Cookie` header. `txSetSession` then checks the API token (`GET /api/tags`) and reports where it comes from
 
 ### API Communication Pattern
 ```python
@@ -46,7 +44,7 @@ POST https://www.buxfer.com/api/transaction_add?token=YOUR_TOKEN
 - Returns formatted confirmation with transaction details
 
 **Validation**:
-- Requires: description, amount, account identifier
+- Requires: description, amount, account identifier (transfers: either that, or both `from_account_id` and `to_account_id`)
 - Amount can be string (API handles conversion)
 - Date format: YYYY-MM-DD
 - Status: cleared or pending
@@ -59,7 +57,7 @@ POST https://www.buxfer.com/api/transaction_add?token=YOUR_TOKEN
 **Key Features**:
 - No parameters needed
 - Returns all accounts with IDs, names, banks, balances
-- Calculates and displays total balance across accounts
+- No currency symbol or grand total: the API does not give currencies, and accounts may differ
 - Shows last sync timestamp for connected accounts
 
 **Response Format**:
@@ -78,6 +76,9 @@ POST https://www.buxfer.com/api/transaction_add?token=YOUR_TOKEN
 - Pagination support (100 transactions per page)
 - Flexible date ranges (start/end or month)
 - Status filtering (pending/cleared/reconciled)
+- Transfers show as `From --> To`; expenses show as negative
+- `raw=true` returns the unmodified Buxfer JSON
+- The public API does not return the memo seen in the Buxfer web UI; `details=true` adds it (with currency, split and attachment flags) from the private API
 
 **Filter Combinations**:
 - Account + Date Range
@@ -119,10 +120,7 @@ All tools return formatted strings with:
       "command": "/absolute/path/to/buxfer-mcp-server/.venv/bin/python",
       "args": [
         "/absolute/path/to/buxfer-mcp-server/buxfer_server.py"
-      ],
-      "env": {
-        "BUXFER_TOKEN": "your_actual_token_here"
-      }
+      ]
     }
   }
 }
@@ -131,7 +129,7 @@ All tools return formatted strings with:
 ### Configuration Notes
 - The server runs directly via Python; Docker is not used.
 - `command` should point at the Python interpreter that has the dependencies installed (a `.venv` is recommended).
-- Token passed via the `env` object as `BUXFER_TOKEN`.
+- No `env` is needed when the token is in the keyring; `"env": {"BUXFER_TOKEN": "..."}` is the plain-text fallback.
 - Server name "buxfer" can be customized.
 
 ## Usage Patterns
@@ -216,7 +214,7 @@ All tools return formatted strings with:
 - Rate limiting may apply (not documented)
 
 ### Server Limitations
-- Read-only for most endpoints (except txSetTransaction)
+- Read-only for most endpoints (except txSetTransaction); the private API is read-only
 - No transaction deletion in current version
 - No reminder management
 - No loan/group/contact management
@@ -229,8 +227,8 @@ All tools return formatted strings with:
 
 ### Common Issues
 
-**"BUXFER_TOKEN not set"**
-- Check environment variable in config
+**"No Buxfer API token"**
+- Check the keyring entry (service `buxfer-mcp`, entry `api-token`) or `BUXFER_TOKEN` in the config
 - Verify no extra spaces in token
 - Confirm token hasn't expired
 
@@ -309,7 +307,7 @@ return format_new_data(result)
 ## Security Considerations
 
 ### Token Management
-- **Storage**: Only in local Claude config file
+- **Storage**: OS keyring; plain-text Claude config only as a fallback
 - **Transmission**: Only via HTTPS to Buxfer API
 - **Exposure**: Never logged or displayed
 - **Rotation**: Regenerate periodically for security
