@@ -7,8 +7,12 @@ import os
 import sys
 import asyncio
 import logging
+import json
 import httpx
 from mcp.server.fastmcp import FastMCP
+
+import buxfer_apix
+import credentials
 
 # Configure logging to stderr
 logging.basicConfig(
@@ -23,7 +27,9 @@ mcp = FastMCP("buxfer")
 
 # Configuration
 BUXFER_API_BASE = "https://www.buxfer.com/api"
-BUXFER_TOKEN = os.environ.get("BUXFER_TOKEN", "")
+BUXFER_TOKEN = credentials.get_token()  # OS keyring first, then BUXFER_TOKEN
+LOGIN_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "buxfer_login.py")
+LOGIN_TIMEOUT = 330  # seconds; the script itself gives up after 300
 
 # === UTILITY FUNCTIONS ===
 
@@ -60,8 +66,8 @@ def format_account(account):
     last_synced = account.get("lastSynced", "Never")
     return f"• {account.get('name', 'Unknown')} ({account.get('bank', 'N/A')})\n  ID: {account.get('id', 'N/A')}\n  Balance: {fmt_amount(balance)}\n  Last Synced: {last_synced}"
 
-def format_transaction(txn):
-    """Format a single transaction for display."""
+def format_transaction(txn, detail=None):
+    """Format a single transaction for display; detail is its private-API record, if fetched."""
     txn_type = txn.get("type", "unknown")
     status = txn.get("status", "")
     tags = txn.get("tags", "")
@@ -80,13 +86,69 @@ def format_transaction(txn):
     extra_info = txn.get("extraInfo", "")
     if extra_info:
         result += f"\n  Info: {extra_info}"
-    
+
+    if detail:
+        result += format_detail(detail)
+
     return result
+
+def format_detail(detail):
+    """Extra lines from the private API: memo, currency, split and attachment flags."""
+    lines = ""
+    if detail.get("memo"):
+        lines += f"\n  Memo: {detail['memo']}"
+    if detail.get("currency"):
+        lines += f"\n  Currency: {detail['currency']}"
+    flags = []
+    if detail.get("isSplit"):
+        flags.append("split")
+    if detail.get("hasAttachment"):
+        flags.append("has attachment")
+    if flags:
+        lines += f"\n  Flags: {', '.join(flags)}"
+    return lines
+
+MAX_DETAILS = 50  # private-API lookups per txTransactions call
+
+async def fetch_details(transactions):
+    """Fetch private-API details for up to MAX_DETAILS transactions.
+
+    Returns (details_by_id, note). Never raises: without a website session the
+    note explains how to sign in and the listing carries on without details.
+    """
+    ids = [t.get("id") for t in transactions[:MAX_DETAILS] if t.get("id")]
+    if not ids:
+        return {}, ""
+    semaphore = asyncio.Semaphore(5)
+
+    async def one(tid):
+        async with semaphore:
+            return tid, await buxfer_apix.fetch_transaction(tid)
+
+    try:
+        results = await asyncio.gather(*(one(t) for t in ids), return_exceptions=True)
+    except Exception as e:  # pragma: no cover - gather with return_exceptions doesn't raise
+        return {}, f"⚠️ Details unavailable: {e}"
+    details, failed = {}, 0
+    for r in results:
+        if isinstance(r, buxfer_apix.SessionError):
+            return {}, f"⚠️ {r}"
+        if isinstance(r, Exception):
+            failed += 1
+            continue
+        tid, data = r
+        details[tid] = data
+    note = ""
+    if failed:
+        note += f"⚠️ Details unavailable for {failed} transaction(s) (for example the parent of a split).\n"
+    if len(transactions) > MAX_DETAILS:
+        note += f"ℹ️ Details shown for the first {MAX_DETAILS} transactions only.\n"
+    return details, note
 
 async def make_buxfer_request(method, endpoint, params=None, data=None):
     """Make a request to the Buxfer API."""
     if not BUXFER_TOKEN:
-        raise ValueError("BUXFER_TOKEN environment variable not set")
+        raise ValueError("No Buxfer API token: save one in the OS keyring (service 'buxfer-mcp', entry 'api-token') or set BUXFER_TOKEN")
     
     url = f"{BUXFER_API_BASE}/{endpoint}"
     
@@ -253,15 +315,30 @@ async def tx_accounts() -> str:
 MAX_AUTO_PAGES = 60  # safety cap when auto-paginating client-side filters (~6000 txns)
 MAX_DISPLAY = 200    # cap on how many transactions to render in one response
 
-def format_raw_transactions(transactions, num_total, truncated=False):
-    """Render transactions exactly as Buxfer returned them, with every field."""
-    return json.dumps({
+RAW_DETAIL_SKIP = {"account", "fromAccount", "toAccount", "accessControl", "requireCaptcha", "__ts"}
+
+def format_raw_transactions(transactions, num_total, truncated=False, details=None, details_note=""):
+    """Render transactions exactly as Buxfer returned them, with every field.
+
+    details maps transaction id to its private-API record; when given, it is added
+    under a "details" key (minus account objects and page metadata)."""
+    shown = transactions[:MAX_DISPLAY]
+    if details:
+        shown = [
+            {**t, "details": {k: v for k, v in details[t.get("id")].items() if k not in RAW_DETAIL_SKIP}}
+            if t.get("id") in details else t
+            for t in shown
+        ]
+    out = {
         "numTransactions": num_total,
-        "returned": min(len(transactions), MAX_DISPLAY),
+        "returned": len(shown),
         "matching": len(transactions),
         "scanTruncated": truncated,
-        "transactions": transactions[:MAX_DISPLAY],
-    }, indent=2, ensure_ascii=False)
+    }
+    if details_note:
+        out["detailsNote"] = details_note.strip()
+    out["transactions"] = shown
+    return json.dumps(out, indent=2, ensure_ascii=False)
 
 async def fetch_all_transactions(params):
     """Fetch all pages for the given server-side filters. Returns (transactions, num_total, truncated)."""
@@ -287,8 +364,8 @@ async def fetch_all_transactions(params):
     return transactions, num_total, total_pages > MAX_AUTO_PAGES
 
 @mcp.tool(name="txTransactions")
-async def tx_transactions(account_id: str = "", account_name: str = "", tag_name: str = "", start_date: str = "", end_date: str = "", month: str = "", status: str = "", transaction_type: str = "", untagged: bool = False, page: str = "1", raw: bool = False) -> str:
-    """Get transactions from Buxfer with optional filters: account_id, account_name, tag_name, start_date (YYYY-MM-DD), end_date (YYYY-MM-DD), month (e.g. 'jan 2024'), status (pending/cleared/reconciled), transaction_type (e.g. expense/income/transfer), untagged (true to show only transactions with no tags), page number for pagination. When transaction_type or untagged is set, all pages in the date range are fetched and filtered (scope with a date range for best results). Set raw to true to get the unmodified Buxfer JSON with every field."""
+async def tx_transactions(account_id: str = "", account_name: str = "", tag_name: str = "", start_date: str = "", end_date: str = "", month: str = "", status: str = "", transaction_type: str = "", untagged: bool = False, page: str = "1", raw: bool = False, details: bool = False) -> str:
+    """Get transactions from Buxfer with optional filters: account_id, account_name, tag_name, start_date (YYYY-MM-DD), end_date (YYYY-MM-DD), month (e.g. 'jan 2024'), status (pending/cleared/reconciled), transaction_type (e.g. expense/income/transfer), untagged (true to show only transactions with no tags), page number for pagination. When transaction_type or untagged is set, all pages in the date range are fetched and filtered (scope with a date range for best results). Set raw to true to get the unmodified Buxfer JSON with every field. Set details to true to add each transaction's memo, currency, split and attachment flags (needs a Buxfer website session from txSetSession; first 50 transactions only); with raw, they are added under a "details" key."""
     logger.info("Fetching transactions")
 
     try:
@@ -343,7 +420,8 @@ async def tx_transactions(account_id: str = "", account_name: str = "", tag_name
                 return "ℹ️ No transactions found matching your criteria"
 
             if raw:
-                return format_raw_transactions(transactions, num_total, truncated)
+                detail_map, detail_note = await fetch_details(transactions[:MAX_DISPLAY]) if details else ({}, "")
+                return format_raw_transactions(transactions, num_total, truncated, detail_map, detail_note)
 
             response_text = f"📋 **Buxfer Transactions** ({len(transactions)} matching, scanned {num_total} total)\n\n"
             if filters_applied:
@@ -351,8 +429,12 @@ async def tx_transactions(account_id: str = "", account_name: str = "", tag_name
             if truncated:
                 response_text += f"⚠️ Only the most recent {MAX_AUTO_PAGES * 100} transactions were scanned — narrow the date range for a complete view.\n\n"
 
-            for txn in transactions[:MAX_DISPLAY]:
-                response_text += format_transaction(txn) + "\n\n"
+            shown = transactions[:MAX_DISPLAY]
+            detail_map, detail_note = await fetch_details(shown) if details else ({}, "")
+            if detail_note:
+                response_text += detail_note + "\n"
+            for txn in shown:
+                response_text += format_transaction(txn, detail_map.get(txn.get("id"))) + "\n\n"
             if len(transactions) > MAX_DISPLAY:
                 response_text += f"…and {len(transactions) - MAX_DISPLAY} more (showing first {MAX_DISPLAY}).\n\n"
 
@@ -373,7 +455,8 @@ async def tx_transactions(account_id: str = "", account_name: str = "", tag_name
                 return "ℹ️ No transactions found matching your criteria"
 
             if raw:
-                return format_raw_transactions(transactions, num_total)
+                detail_map, detail_note = await fetch_details(transactions) if details else ({}, "")
+                return format_raw_transactions(transactions, num_total, details=detail_map, details_note=detail_note)
 
             current_page = int(page) if page else 1
             response_text = f"📋 **Buxfer Transactions** (Page {current_page}, {len(transactions)} of {num_total} total)\n\n"
@@ -381,8 +464,11 @@ async def tx_transactions(account_id: str = "", account_name: str = "", tag_name
             if filters_applied:
                 response_text += f"**Filters:** {', '.join(filters_applied)}\n\n"
 
+            detail_map, detail_note = await fetch_details(transactions) if details else ({}, "")
+            if detail_note:
+                response_text += detail_note + "\n"
             for txn in transactions:
-                response_text += format_transaction(txn) + "\n\n"
+                response_text += format_transaction(txn, detail_map.get(txn.get("id"))) + "\n\n"
 
             # Add pagination info
             if num_total > len(transactions):
@@ -466,12 +552,104 @@ async def tx_tags() -> str:
         logger.error(f"Error listing tags: {e}")
         return f"❌ Error: {str(e)}"
 
+# === WEBSITE SESSION (private API) ===
+
+def format_rule(rule):
+    """Format one rule from /apix/rules: its filters (all must match) and actions."""
+    data = rule.get("data", {}) or {}
+    filters = []
+    for f in data.get("filters", []) or []:
+        value = f.get("valueForDisplay", f.get("value", ""))
+        filters.append(f"{f.get('filter', '?')} {f.get('matchType', '?')} \"{value}\"")
+    actions = []
+    for a in data.get("actions", []) or []:
+        value = a.get("valueForDisplay")
+        if value is None:
+            raw = a.get("value")
+            if isinstance(raw, list):
+                value = ", ".join(str(v.get("name", v)) if isinstance(v, dict) else str(v) for v in raw)
+            elif isinstance(raw, dict):
+                value = raw.get("name", raw.get("id", ""))
+            else:
+                value = raw
+        actions.append(f"{a.get('action', '?')} \"{value}\"")
+    text = f"• Rule {rule.get('id', 'N/A')}\n"
+    text += f"  If: {' AND '.join(filters) if filters else '(no filters)'}\n"
+    text += f"  Then: {'; '.join(actions) if actions else '(no actions)'}"
+    return text
+
+@mcp.tool(name="txRules")
+async def tx_rules(search: str = "") -> str:
+    """Get Buxfer's auto-categorisation rules: each rule's filters (description, account, amount, type, date; all must match) and actions (add tags, set description, type or status). search keeps rules whose filters or actions contain the text, case-insensitive (e.g. a supplier name or a tag). Read-only; needs a Buxfer website session from txSetSession."""
+    logger.info("Fetching rules")
+    try:
+        rules = await buxfer_apix.fetch_rules()
+    except buxfer_apix.SessionError as e:
+        return f"🔒 {e}"
+    except Exception as e:
+        logger.error(f"Error listing rules: {e}")
+        return f"❌ Error: {str(e)}"
+
+    total = len(rules)
+    if search:
+        needle = search.lower()
+        rules = [r for r in rules if needle in json.dumps(r.get("data", {}), ensure_ascii=False).lower()]
+    if not rules:
+        return f"ℹ️ No rules found{' matching ' + repr(search) if search else ''} ({total} rules in total)"
+
+    heading = f"⚙️ **Buxfer Rules** ({len(rules)} of {total}" + (f" matching '{search}'" if search else "") + ")\n\n"
+    return heading + "\n\n".join(format_rule(r) for r in rules)
+
+async def run_login_script():
+    """Run buxfer_login.py in its own process; returns (ok, message)."""
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable, LOGIN_SCRIPT,
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=LOGIN_TIMEOUT)
+    except asyncio.TimeoutError:
+        proc.kill()
+        return False, "The sign-in window didn't finish in time."
+    lines = [l for l in out.decode(errors="replace").splitlines() if l.strip()]
+    try:
+        status = json.loads(lines[-1])
+        return bool(status.get("ok")), str(status.get("message", ""))
+    except (IndexError, ValueError):
+        return False, f"The sign-in helper stopped unexpectedly (exit code {proc.returncode})."
+
+@mcp.tool(name="txSetSession")
+async def tx_set_session(clear: bool = False) -> str:
+    """Sign in to Buxfer's website so the rules and transaction-detail tools work. Opens a browser window on the person's computer at Buxfer's login page; the person signs in there themselves (Claude never sees the password), and the session is saved in the OS keyring. Takes up to 5 minutes while waiting for the person. With clear=true, removes the saved session instead. Does not affect the API token used by the other tools."""
+    if clear:
+        credentials.clear_session()
+        return "✅ Buxfer website session removed from the keyring."
+
+    if credentials.get_session():
+        try:
+            await buxfer_apix.session_user()
+            return "✅ Already signed in to Buxfer's website."
+        except buxfer_apix.SessionError:
+            pass  # expired: sign in again
+        except Exception as e:
+            logger.warning(f"Session check failed: {e}")
+
+    logger.info("Opening Buxfer sign-in window")
+    ok, message = await run_login_script()
+    return ("✅ " if ok else "❌ ") + message
+
 # === SERVER STARTUP ===
 if __name__ == "__main__":
     logger.info("Starting Buxfer MCP server...")
     
+    if credentials.migrate_token_from_env():
+        BUXFER_TOKEN = credentials.get_token()
     if not BUXFER_TOKEN:
-        logger.warning("BUXFER_TOKEN not set - server will not be able to make API calls")
+        logger.warning("No Buxfer API token - the public-API tools will report an error")
+    if not credentials.get_session():
+        logger.info("No Buxfer website session - txRules and transaction details need txSetSession")
     
     try:
         mcp.run(transport='stdio')
