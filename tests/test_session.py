@@ -236,7 +236,8 @@ def test_set_session_already_signed_in_skips_window():
     login = AsyncMock()
     with patch.object(credentials, "get_session", return_value="a=1"), \
          patch.object(buxfer_apix, "session_user", AsyncMock(return_value=123)), \
-         patch.object(buxfer_server, "run_login_script", login):
+         patch.object(buxfer_server, "run_login_script", login), \
+         patch.object(buxfer_server, "token_status", AsyncMock(return_value="token ok")):
         out = run(buxfer_server.tx_set_session())
     assert "Already signed in" in out
     login.assert_not_called()
@@ -245,9 +246,10 @@ def test_set_session_already_signed_in_skips_window():
 def test_set_session_expired_opens_window():
     with patch.object(credentials, "get_session", return_value="a=1"), \
          patch.object(buxfer_apix, "session_user", AsyncMock(side_effect=buxfer_apix.SessionError("x"))), \
-         patch.object(buxfer_server, "run_login_script", AsyncMock(return_value=(True, "Signed in"))):
+         patch.object(buxfer_server, "run_login_script", AsyncMock(return_value=(True, "Signed in"))), \
+         patch.object(buxfer_server, "token_status", AsyncMock(return_value="token ok")):
         out = run(buxfer_server.tx_set_session())
-    assert out == "✅ Signed in"
+    assert out.startswith("✅ Signed in\n")
 
 
 def test_run_login_script_parses_last_line(tmp_path):
@@ -280,3 +282,49 @@ def test_raw_with_details_without_session_keeps_raw_output():
         out = json.loads(run(buxfer_server.tx_transactions(raw=True, details=True)))
     assert "details" not in out["transactions"][0]
     assert "txSetSession" in out["detailsNote"]
+
+
+# === sign-in also reports the API token ===
+
+def _signed_in():
+    return patch.object(buxfer_server, "run_login_script", AsyncMock(return_value=(True, "Signed in")))
+
+
+def test_set_session_reports_missing_token():
+    with patch.object(credentials, "get_session", return_value=""), _signed_in(), \
+         patch.object(credentials, "token_source", return_value=""), \
+         patch.object(buxfer_server, "BUXFER_TOKEN", ""):
+        out = run(buxfer_server.tx_set_session())
+    assert "No Buxfer API token" in out
+
+
+def test_set_session_reports_keyring_token_ok():
+    with patch.object(credentials, "get_session", return_value=""), _signed_in(), \
+         patch.object(credentials, "token_source", return_value="keyring"), \
+         patch.object(buxfer_server, "make_buxfer_request", AsyncMock(return_value={"response": {"tags": []}})):
+        out = run(buxfer_server.tx_set_session())
+    assert "API token OK (from the OS keyring)" in out
+
+
+def test_set_session_reports_plain_text_token():
+    with patch.object(credentials, "get_session", return_value=""), _signed_in(), \
+         patch.object(credentials, "token_source", return_value="config"), \
+         patch.object(buxfer_server, "make_buxfer_request", AsyncMock(return_value={})):
+        out = run(buxfer_server.tx_set_session())
+    assert "plain text" in out
+
+
+def test_set_session_reports_refused_token():
+    with patch.object(credentials, "get_session", return_value=""), _signed_in(), \
+         patch.object(credentials, "token_source", return_value="keyring"), \
+         patch.object(buxfer_server, "make_buxfer_request", AsyncMock(side_effect=ValueError("ERROR: bad token"))):
+        out = run(buxfer_server.tx_set_session())
+    assert "refused" in out and "bad token" not in out
+
+
+def test_token_source():
+    kr = FakeKeyring({("buxfer-mcp", "api-token"): "t"})
+    with patch.object(credentials, "keyring", kr):
+        assert credentials.token_source() == "keyring"
+    with patch.object(credentials, "keyring", None), patch.dict(os.environ, {"BUXFER_TOKEN": "t"}):
+        assert credentials.token_source() == "config"

@@ -622,23 +622,42 @@ async def run_login_script():
 
 @mcp.tool(name="txSetSession")
 async def tx_set_session(clear: bool = False) -> str:
-    """Sign in to Buxfer's website so the rules and transaction-detail tools work. Opens a browser window on the person's computer at Buxfer's login page; the person signs in there themselves (Claude never sees the password), and the session is saved in the OS keyring. Takes up to 5 minutes while waiting for the person. With clear=true, removes the saved session instead. Does not affect the API token used by the other tools."""
+    """Sign in to Buxfer's website so the rules and transaction-detail tools work. Opens a browser window on the person's computer at Buxfer's login page; the person signs in there themselves (Claude never sees the password), and the session is saved in the OS keyring. Takes up to 5 minutes while waiting for the person. With clear=true, removes the saved session instead. Also checks the API token used by the other tools and reports whether it works."""
     if clear:
         credentials.clear_session()
         return "✅ Buxfer website session removed from the keyring."
 
+    session_text = None
     if credentials.get_session():
         try:
             await buxfer_apix.session_user()
-            return "✅ Already signed in to Buxfer's website."
+            session_text = "✅ Already signed in to Buxfer's website."
         except buxfer_apix.SessionError:
             pass  # expired: sign in again
         except Exception as e:
             logger.warning(f"Session check failed: {e}")
 
-    logger.info("Opening Buxfer sign-in window")
-    ok, message = await run_login_script()
-    return ("✅ " if ok else "❌ ") + message
+    if session_text is None:
+        logger.info("Opening Buxfer sign-in window")
+        ok, message = await run_login_script()
+        session_text = ("✅ " if ok else "❌ ") + message
+
+    return session_text + "\n" + await token_status()
+
+TOKEN_HELP = "see the README, 'Save your API token'"
+
+async def token_status():
+    """One line on the API token used by the other tools: present, where from, and valid."""
+    source = credentials.token_source()
+    if not BUXFER_TOKEN or not source:
+        return f"⚠️ No Buxfer API token, so the other Buxfer tools won't work ({TOKEN_HELP})."
+    try:
+        await make_buxfer_request("GET", "tags")
+    except Exception:
+        return f"⚠️ The Buxfer API token was refused or couldn't be checked ({TOKEN_HELP})."
+    if source == "keyring":
+        return "✅ API token OK (from the OS keyring)."
+    return f"✅ API token OK, but it's in the Claude config as plain text ({TOKEN_HELP})."
 
 # === SERVER STARTUP ===
 if __name__ == "__main__":

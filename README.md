@@ -34,40 +34,14 @@ python3 -m venv .venv
 .venv/bin/playwright install chromium
 ```
 
-The last line installs the browser used for website sign-in (step 5). It is recommended even if you have Chrome or Brave: Playwright's Chromium never tries to update itself, which macOS may block with a "python3 was prevented from modifying apps" notice.
+The last line installs the browser used for sign-in. It is recommended even if you have Chrome or Brave: Playwright's Chromium never tries to update itself, which macOS may block with a "python3 was prevented from modifying apps" notice.
 
-### 2. Get your Buxfer API token
+### 2. Configure Claude Desktop
 
-Buxfer only issues an API token in exchange for your email and password. This command asks for the password without showing it or saving it in your shell history:
-
-```bash
-read -rsp "Buxfer password: " BUXFER_PASSWORD; echo
-curl -s -X POST https://www.buxfer.com/api/login \
-  --data-urlencode "email=YOUR_EMAIL" \
-  --data-urlencode "password=$BUXFER_PASSWORD"; echo
-unset BUXFER_PASSWORD
-```
-
-Copy the `token` from the response. **Keep it secret.**
-
-### 3. Save the token in your keychain
-
-```bash
-.venv/bin/python -c "import getpass, keyring; keyring.set_password('buxfer-mcp', 'api-token', getpass.getpass('Buxfer API token: '))"
-```
-
-This stores it under service `buxfer-mcp`, entry `api-token`. The server reads it from there; nothing goes in the Claude config.
-
-**No keychain?** Put the token in the config instead (step 4) as `"env": {"BUXFER_TOKEN": "YOUR_TOKEN"}`. The server logs a warning that it is stored in plain text. If a keychain becomes available later, the server copies `BUXFER_TOKEN` into it on start, and you can then delete that line.
-
-### 4. Configure Claude Desktop
-
-Add the server to your Claude Desktop config file:
+Add the server to your Claude Desktop config file, using the absolute paths to the clone from step 1:
 
 -   **macOS**: `~/Library/Application Support/Claude/claude_desktop_config.json`
 -   **Windows**: `%APPDATA%\Claude\claude_desktop_config.json`
-
-Use the absolute paths to the clone from step 1:
 
 ```json
 {
@@ -80,19 +54,59 @@ Use the absolute paths to the clone from step 1:
 }
 ```
 
-Then completely quit and restart Claude Desktop.
+Then completely quit and restart Claude Desktop. No credentials go in this file.
 
-### 5. Sign in to Buxfer's website (for rules and transaction details)
+### 3. Sign in to Buxfer
 
-Rules, memos, currencies and split flags come from Buxfer's website, not its public API, so they need a website session. In Claude, ask to **"sign in to Buxfer"** (tool `txSetSession`):
+In Claude, ask to **"sign in to Buxfer"** (tool `txSetSession`):
 
 1. A browser window opens on Buxfer's login page, with a fresh, empty profile.
 2. Sign in there yourself, including any captcha or verification step.
-3. The window closes and the session is saved in your keychain (entry `web-session`). Claude's reply says which browser was used.
+3. The window closes and the website session is saved in your OS keychain. Claude's reply says which browser was used, and whether your API token (step 4) works.
 
-Your password is never read or stored by the server, and the session never passes through Claude. When the session expires, the rules tool asks you to sign in again; the other tools keep working with the API token. Ask to "sign out of Buxfer's website" to remove the saved session.
+Your password is never read or stored by the server, and the session never passes through Claude. The website session is what the rules and transaction-detail tools use. When it expires, they ask you to sign in again. Ask to "sign out of Buxfer's website" to remove it.
 
-The window uses Playwright's Chromium if installed, otherwise your default browser if it is Chromium-based (Brave, Chrome, Edge, Vivaldi, Arc, Opera), then Chrome or Edge. With only Safari or Firefox, install Playwright's Chromium (step 1). Without a keychain you can set `BUXFER_SESSION_COOKIE` in the config instead (plain text, not recommended).
+The window uses Playwright's Chromium if installed, otherwise your default browser if it is Chromium-based (Brave, Chrome, Edge, Vivaldi, Arc, Opera), then Chrome or Edge.
+
+### 4. Save your API token (once)
+
+The other tools (accounts, transactions, budgets, tags, adding and editing transactions) use Buxfer's public API, which needs an API token. Buxfer only issues one in exchange for your email and password, so the sign-in window can't get it for you. Run this once; it asks for your password without showing it, and saves only the token in your keychain:
+
+```bash
+.venv/bin/python - <<'PY'
+import getpass, httpx, keyring
+email = input("Buxfer email: ")
+r = httpx.post("https://www.buxfer.com/api/login",
+               data={"email": email, "password": getpass.getpass("Buxfer password: ")})
+token = r.json().get("response", {}).get("token")
+if token:
+    keyring.set_password("buxfer-mcp", "api-token", token)
+    print("Token saved to the keychain.")
+else:
+    print("Login failed:", r.json().get("error", r.text))
+PY
+```
+
+If you already have a token, save it directly instead:
+
+```bash
+.venv/bin/python -c "import getpass, keyring; keyring.set_password('buxfer-mcp', 'api-token', getpass.getpass('Buxfer API token: '))"
+```
+
+Then ask Claude to "sign in to Buxfer" again to check it: the reply should say "API token OK (from the OS keyring)".
+
+### Fallback: credentials in the config
+
+Use this only on a machine without a keychain (for example a Linux server without GNOME Keyring or KWallet). Add an `env` block to the server's entry in the Claude config:
+
+```json
+"env": {
+  "BUXFER_TOKEN": "your API token",
+  "BUXFER_SESSION_COOKIE": "the Cookie header from a signed-in buxfer.com session"
+}
+```
+
+Both are stored in plain text, and the server logs a warning when it uses them. If a keychain becomes available later, the server copies `BUXFER_TOKEN` into it on start, and you can delete the line. The keychain always wins over the config.
 
 See [docs/private-api.md](docs/private-api.md) for how Buxfer's website API works, and [docs/design-signin.md](docs/design-signin.md) for the design.
 
@@ -148,7 +162,8 @@ Once installed, you can interact with your Buxfer data using natural language in
 | Problem | Solution |
 | :--- | :--- |
 | **Server not showing up** | Restart Claude Desktop. Check `claude_desktop_config.json` syntax. Verify the `command` and `args` paths are absolute and correct. |
-| **"No Buxfer API token"** | Save the token in the keychain (Installation step 3), or set `BUXFER_TOKEN` in the config. Check the token is still valid. |
+| **"No Buxfer API token"** | Save the token in the keychain (Installation step 4), or set `BUXFER_TOKEN` in the config. |
+| **"API token was refused"** | The token has expired or was revoked: repeat Installation step 4. |
 | **"Not signed in to Buxfer's website"** | Ask Claude to sign in to Buxfer (`txSetSession`). Only rules and transaction details need this. |
 | **"Couldn't open a browser"** | The message lists why each browser failed. Run `.venv/bin/playwright install chromium`. |
 | **"No OS keyring is available"** | Install a keychain service (Linux: GNOME Keyring or KWallet), or set `BUXFER_SESSION_COOKIE` / `BUXFER_TOKEN` in the config. |

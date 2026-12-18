@@ -80,6 +80,13 @@ def get_token():
     return token
 
 
+def token_source():
+    """Where the API token comes from: "keyring", "config" (environment) or ""."""
+    if _keyring_get(TOKEN_ENTRY):
+        return "keyring"
+    return "config" if os.environ.get(TOKEN_ENV) else ""
+
+
 def get_session():
     cookie = _keyring_get(SESSION_ENTRY)
     if cookie:

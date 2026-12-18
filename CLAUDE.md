@@ -20,10 +20,10 @@ This MCP server provides Claude with the ability to manage Buxfer financial tran
 ## Implementation Details
 
 ### Authentication Flow
-1. User obtains a token via POST to `/api/login` (README step 2) and saves it in the OS keyring (service `buxfer-mcp`, entry `api-token`)
+1. User obtains a token via POST to `/api/login` (README step 4) and saves it in the OS keyring (service `buxfer-mcp`, entry `api-token`)
 2. Server reads it from the keyring, else from `BUXFER_TOKEN` (copied into the keyring once on start when possible)
 3. Token appended as query parameter to all public API requests
-4. Website session: `txSetSession` runs `buxfer_login.py` in its own process; it opens a Playwright browser window, waits for `GET /apix/session` to succeed, and saves the cookies to the keyring (entry `web-session`). `buxfer_apix.py` sends them as a `Cookie` header
+4. Website session: `txSetSession` runs `buxfer_login.py` in its own process; it opens a Playwright browser window, waits for `GET /apix/session` to succeed, and saves the cookies to the keyring (entry `web-session`). `buxfer_apix.py` sends them as a `Cookie` header. `txSetSession` then checks the API token (`GET /api/tags`) and reports where it comes from
 
 ### API Communication Pattern
 ```python
