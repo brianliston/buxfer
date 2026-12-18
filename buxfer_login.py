@@ -41,11 +41,20 @@ def cookie_header(context):
     return "; ".join(f"{c['name']}={c['value']}" for c in cookies)
 
 
+def first_line(e):
+    lines = str(e).strip().splitlines()
+    return f"{type(e).__name__}: {lines[0][:200]}" if lines else type(e).__name__
+
+
 def launch(p):
+    """Open the installed Chrome, else Playwright's own Chromium. Raises with both reasons."""
     try:  # the person's installed Chrome: no extra browser download
         return p.chromium.launch(channel="chrome", headless=False)
-    except Exception:
-        return p.chromium.launch(headless=False)  # needs: playwright install chromium
+    except Exception as chrome_error:
+        try:
+            return p.chromium.launch(headless=False)  # needs: playwright install chromium
+        except Exception as chromium_error:
+            raise RuntimeError(f"Chrome: {first_line(chrome_error)} | Chromium: {first_line(chromium_error)}") from None
 
 
 def main():
@@ -62,8 +71,8 @@ def main():
         try:
             browser = launch(p)
         except Exception as e:
-            return result(False, f"Couldn't open a browser ({type(e).__name__}). Install Google Chrome, "
-                                 "or run: playwright install chromium")
+            return result(False, f"Couldn't open a browser ({e}). Install Google Chrome, "
+                                 "or run: .venv/bin/playwright install chromium")
         context = browser.new_context()  # fresh, temporary profile
         page = context.new_page()
         page.goto(LOGIN_URL)
