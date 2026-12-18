@@ -27,7 +27,6 @@ mcp = FastMCP("buxfer")
 
 # Configuration
 BUXFER_API_BASE = "https://www.buxfer.com/api"
-BUXFER_TOKEN = credentials.get_token()  # OS keyring first, then BUXFER_TOKEN
 LOGIN_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "buxfer_login.py")
 LOGIN_TIMEOUT = 330  # seconds; the script itself gives up after 300
 
@@ -147,7 +146,8 @@ async def fetch_details(transactions):
 
 async def make_buxfer_request(method, endpoint, params=None, data=None):
     """Make a request to the Buxfer API."""
-    if not BUXFER_TOKEN:
+    token = credentials.get_token()  # read on every call: keyring changes apply at once
+    if not token:
         raise ValueError("No Buxfer API token: save one in the OS keyring (service 'buxfer-mcp', entry 'api-token') or set BUXFER_TOKEN")
     
     url = f"{BUXFER_API_BASE}/{endpoint}"
@@ -155,7 +155,7 @@ async def make_buxfer_request(method, endpoint, params=None, data=None):
     # Add token to query params
     if params is None:
         params = {}
-    params["token"] = BUXFER_TOKEN
+    params["token"] = token
     
     # httpx error messages include the request URL (which carries the token),
     # so never let them propagate verbatim.
@@ -649,7 +649,7 @@ TOKEN_HELP = "see the README, 'Save your API token'"
 async def token_status():
     """One line on the API token used by the other tools: present, where from, and valid."""
     source = credentials.token_source()
-    if not BUXFER_TOKEN or not source:
+    if not source:
         return f"⚠️ No Buxfer API token, so the other Buxfer tools won't work ({TOKEN_HELP})."
     try:
         await make_buxfer_request("GET", "tags")
@@ -663,9 +663,8 @@ async def token_status():
 if __name__ == "__main__":
     logger.info("Starting Buxfer MCP server...")
     
-    if credentials.migrate_token_from_env():
-        BUXFER_TOKEN = credentials.get_token()
-    if not BUXFER_TOKEN:
+    credentials.migrate_token_from_env()
+    if not credentials.get_token():
         logger.warning("No Buxfer API token - the public-API tools will report an error")
     if not credentials.get_session():
         logger.info("No Buxfer website session - txRules and transaction details need txSetSession")

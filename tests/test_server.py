@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 os.environ.setdefault("BUXFER_TOKEN", "test-token")
 
 import buxfer_server
+import credentials
 
 
 def run(coro):
@@ -50,7 +51,7 @@ def test_http_status_error_scrubs_token():
     response = httpx.Response(401, request=request)
     exc = httpx.HTTPStatusError("Client error '401' for url " + url, request=request, response=response)
 
-    with patch.object(buxfer_server, "BUXFER_TOKEN", token), \
+    with patch.object(credentials, "get_token", return_value=token), \
          patch("httpx.AsyncClient", return_value=_mock_client_raising(exc)):
         with pytest.raises(ValueError) as ei:
             run(buxfer_server.make_buxfer_request("GET", "accounts"))
@@ -62,7 +63,7 @@ def test_connect_error_scrubs_token():
     token = "secret-token-value"
     exc = httpx.ConnectError(f"failed to connect https://www.buxfer.com/api/accounts?token={token}")
 
-    with patch.object(buxfer_server, "BUXFER_TOKEN", token), \
+    with patch.object(credentials, "get_token", return_value=token), \
          patch("httpx.AsyncClient", return_value=_mock_client_raising(exc)):
         with pytest.raises(ValueError) as ei:
             run(buxfer_server.make_buxfer_request("GET", "accounts"))
@@ -70,7 +71,7 @@ def test_connect_error_scrubs_token():
 
 
 def test_missing_token_raises():
-    with patch.object(buxfer_server, "BUXFER_TOKEN", ""):
+    with patch.object(credentials, "get_token", return_value=""):
         with pytest.raises(ValueError):
             run(buxfer_server.make_buxfer_request("GET", "accounts"))
 

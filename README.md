@@ -93,7 +93,7 @@ If you already have a token, save it directly instead:
 .venv/bin/python -c "import getpass, keyring; keyring.set_password('buxfer-mcp', 'api-token', getpass.getpass('Buxfer API token: '))"
 ```
 
-Then ask Claude to "sign in to Buxfer" again to check it: the reply should say "API token OK (from the OS keyring)".
+No restart needed: the server reads the keychain on every call, so a saved, changed or deleted token takes effect at once. Ask Claude to "sign in to Buxfer" again to check it: the reply should say "API token OK (from the OS keyring)".
 
 ### Fallback: credentials in the config
 
@@ -106,7 +106,7 @@ Use this only on a machine without a keychain (for example a Linux server withou
 }
 ```
 
-Both are stored in plain text, and the server logs a warning when it uses them. If a keychain becomes available later, the server copies `BUXFER_TOKEN` into it on start, and you can delete the line. The keychain always wins over the config.
+Both are stored in plain text, and the server logs a warning when it uses them. If a keychain becomes available later, the server copies `BUXFER_TOKEN` into it on start, and you can delete the line. The keychain always wins over the config. Changes to the config take effect only after restarting Claude Desktop.
 
 See [docs/private-api.md](docs/private-api.md) for how Buxfer's website API works, and [docs/design-signin.md](docs/design-signin.md) for the design.
 

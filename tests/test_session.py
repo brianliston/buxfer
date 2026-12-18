@@ -293,7 +293,7 @@ def _signed_in():
 def test_set_session_reports_missing_token():
     with patch.object(credentials, "get_session", return_value=""), _signed_in(), \
          patch.object(credentials, "token_source", return_value=""), \
-         patch.object(buxfer_server, "BUXFER_TOKEN", ""):
+         patch.object(credentials, "get_token", return_value=""):
         out = run(buxfer_server.tx_set_session())
     assert "No Buxfer API token" in out
 
@@ -328,3 +328,28 @@ def test_token_source():
         assert credentials.token_source() == "keyring"
     with patch.object(credentials, "keyring", None), patch.dict(os.environ, {"BUXFER_TOKEN": "t"}):
         assert credentials.token_source() == "config"
+
+
+def test_token_read_on_every_request():
+    """Saving or deleting the token in the keyring applies without a restart."""
+    kr = FakeKeyring({})
+    seen = []
+
+    class Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def get(self, url, params=None):
+            seen.append(params["token"])
+            return httpx.Response(200, json={"response": {"status": "OK"}}, request=httpx.Request("GET", url))
+
+    with patch.object(credentials, "keyring", kr), patch.dict(os.environ, {}, clear=True), \
+         patch("httpx.AsyncClient", return_value=Client()):
+        with pytest.raises(ValueError):
+            run(buxfer_server.make_buxfer_request("GET", "tags"))
+        kr.set_password("buxfer-mcp", "api-token", "new-token")
+        run(buxfer_server.make_buxfer_request("GET", "tags"))
+    assert seen == ["new-token"]
