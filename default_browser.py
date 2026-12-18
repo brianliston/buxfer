@@ -44,16 +44,39 @@ def _mac_default_bundle():
     return None
 
 
+def _mac_app_executable(app, bundle_id=None):
+    """The app's main executable, if its Info.plist matches bundle_id (case-insensitive)."""
+    try:
+        with open(os.path.join(app, "Contents", "Info.plist"), "rb") as f:
+            info = plistlib.load(f)
+    except Exception:
+        return None
+    if bundle_id and str(info.get("CFBundleIdentifier", "")).lower() != bundle_id:
+        return None
+    exe = info.get("CFBundleExecutable")
+    candidate = os.path.join(app, "Contents", "MacOS", exe or "")
+    return candidate if exe and os.path.isfile(candidate) else None
+
+
 def _mac_executable(bundle_id):
-    for app in _run(["mdfind", f"kMDItemCFBundleIdentifier == '{bundle_id}'"]).splitlines():
+    """Find the app for a (lower-case) bundle id: Spotlight first, then the Applications folders.
+
+    LaunchServices stores bundle ids in lower case, but apps declare them in mixed
+    case (com.brave.Browser), so every comparison here ignores case."""
+    for app in _run(["mdfind", f"kMDItemCFBundleIdentifier == '{bundle_id}'c"]).splitlines():
+        exe = _mac_app_executable(app)
+        if exe:
+            return exe
+    for folder in ("/Applications", os.path.expanduser("~/Applications")):
         try:
-            with open(os.path.join(app, "Contents", "Info.plist"), "rb") as f:
-                exe = plistlib.load(f).get("CFBundleExecutable")
+            names = os.listdir(folder)
         except Exception:
             continue
-        candidate = os.path.join(app, "Contents", "MacOS", exe or "")
-        if exe and os.path.isfile(candidate):
-            return candidate
+        for name in names:
+            if name.endswith(".app"):
+                exe = _mac_app_executable(os.path.join(folder, name), bundle_id)
+                if exe:
+                    return exe
     return None
 
 

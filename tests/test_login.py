@@ -90,3 +90,22 @@ def test_launch_reports_every_reason():
     msg = str(ei.value)
     assert "default browser (/Apps/Brave): RuntimeError: /Apps/Brave missing" in msg
     assert "Playwright Chromium" in msg and "more detail" not in msg
+
+
+def test_mac_finds_app_when_spotlight_misses(tmp_path, monkeypatch):
+    """Spotlight's search is case-sensitive by default; fall back to the Applications folder."""
+    home = tmp_path / "home"
+    home.mkdir()
+    prefs = home / "Library/Preferences/com.apple.LaunchServices"
+    prefs.mkdir(parents=True)
+    (prefs / "com.apple.launchservices.secure.plist").write_bytes(plistlib.dumps(
+        {"LSHandlers": [{"LSHandlerURLScheme": "https", "LSHandlerRoleAll": "com.brave.browser"}]}))
+    app = home / "Applications/Brave Browser.app"
+    (app / "Contents/MacOS").mkdir(parents=True)
+    (app / "Contents/Info.plist").write_bytes(plistlib.dumps(
+        {"CFBundleExecutable": "Brave Browser", "CFBundleIdentifier": "com.brave.Browser"}))
+    (app / "Contents/MacOS/Brave Browser").write_text("")
+    monkeypatch.setenv("HOME", str(home))
+    with patch.object(default_browser.sys, "platform", "darwin"), \
+         patch.object(default_browser, "_run", return_value=""):
+        assert default_browser.chromium_default_browser() == str(app / "Contents/MacOS/Brave Browser")
