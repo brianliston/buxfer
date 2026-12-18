@@ -12,82 +12,98 @@ A Model Context Protocol (MCP) server for managing [Buxfer](https://www.buxfer.c
 - **List Rules**: Read your Buxfer auto-categorisation rules (filters and actions), optionally searching by supplier or tag.
 - **Transaction Details**: Add each transaction's memo, currency, split and attachment flags to a listing.
 - **Website Sign-in**: Claude can open a Buxfer sign-in window for you; you sign in yourself and the session is kept in your OS keychain.
-- **Secure Authentication**: The API token and website session are kept in the OS keychain (macOS Keychain, Windows Credential Manager, Linux Secret Service), with environment variables as a fallback.
+- **Raw Output**: Get the unmodified Buxfer JSON for transactions, with every field.
+- **Secure Authentication**: The API token and website session are kept in the OS keychain (macOS Keychain, Windows Credential Manager, Linux Secret Service), with environment variables as a fallback. The server never handles your password.
 
 ## Prerequisites
 
-- **Python 3.11+**: Ensure Python is installed on your system. [Get Python](https://www.python.org/downloads/)
-- **Buxfer Account**: You need a Buxfer account.
-- **Claude Desktop**: The [Claude Desktop app](https://claude.ai/download) is required to use this MCP server.
+- **Python 3.11+**: [Get Python](https://www.python.org/downloads/)
+- **Buxfer Account**
+- **Claude Desktop**: the [Claude Desktop app](https://claude.ai/download)
+- **An OS keychain** (recommended): macOS Keychain, Windows Credential Manager, or a Linux Secret Service such as GNOME Keyring or KWallet. Without one, credentials go in the Claude config as plain text.
 
 ## Installation
 
-### 1. Get Your Buxfer Token
-
-You need an API token to authenticate with Buxfer.
-
-1.  Open your terminal.
-2.  Run the following command (replace with your actual email and password):
-
-    ```bash
-    curl -X POST https://www.buxfer.com/api/login \
-      -d "email=YOUR_EMAIL" \
-      -d "password=YOUR_PASSWORD"
-    ```
-
-3.  Copy the `token` from the response. **Keep this secure.**
-
-### 2. Install Dependencies
-
-Navigate to the project directory and install the Python dependencies. Using a virtual environment is recommended:
+### 1. Install the server
 
 ```bash
-cd buxfer-mcp-server
+git clone https://github.com/spurkis/buxfer.git
+cd buxfer
 python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
+.venv/bin/pip install -r requirements.txt
+.venv/bin/playwright install chromium
 ```
 
-### 3. Configure Claude Desktop
+The last line installs the browser used for website sign-in (step 5). It is recommended even if you have Chrome or Brave: Playwright's Chromium never tries to update itself, which macOS may block with a "python3 was prevented from modifying apps" notice.
 
-Add the server configuration to your Claude Desktop config file.
+### 2. Get your Buxfer API token
 
--   **MacOS**: `~/Library/Application Support/Claude/claude_desktop_config.json`
+Buxfer only issues an API token in exchange for your email and password. This command asks for the password without showing it or saving it in your shell history:
+
+```bash
+read -rsp "Buxfer password: " BUXFER_PASSWORD; echo
+curl -s -X POST https://www.buxfer.com/api/login \
+  --data-urlencode "email=YOUR_EMAIL" \
+  --data-urlencode "password=$BUXFER_PASSWORD"; echo
+unset BUXFER_PASSWORD
+```
+
+Copy the `token` from the response. **Keep it secret.**
+
+### 3. Save the token in your keychain
+
+```bash
+.venv/bin/python -c "import getpass, keyring; keyring.set_password('buxfer-mcp', 'api-token', getpass.getpass('Buxfer API token: '))"
+```
+
+This stores it under service `buxfer-mcp`, entry `api-token`. The server reads it from there; nothing goes in the Claude config.
+
+**No keychain?** Put the token in the config instead (step 4) as `"env": {"BUXFER_TOKEN": "YOUR_TOKEN"}`. The server logs a warning that it is stored in plain text. If a keychain becomes available later, the server copies `BUXFER_TOKEN` into it on start, and you can then delete that line.
+
+### 4. Configure Claude Desktop
+
+Add the server to your Claude Desktop config file:
+
+-   **macOS**: `~/Library/Application Support/Claude/claude_desktop_config.json`
 -   **Windows**: `%APPDATA%\Claude\claude_desktop_config.json`
 
-Add the following to the `mcpServers` object. Replace `YOUR_BUXFER_TOKEN` with the token from Step 1, and use the absolute paths to the Python interpreter and `buxfer_server.py` on your machine (if you created the `.venv` above, point `command` at `.venv/bin/python`):
+Use the absolute paths to the clone from step 1:
 
 ```json
 {
   "mcpServers": {
     "buxfer": {
-      "command": "/absolute/path/to/buxfer-mcp-server/.venv/bin/python",
-      "args": [
-        "/absolute/path/to/buxfer-mcp-server/buxfer_server.py"
-      ],
-      "env": {
-        "BUXFER_TOKEN": "YOUR_BUXFER_TOKEN"
-      }
+      "command": "/absolute/path/to/buxfer/.venv/bin/python",
+      "args": ["/absolute/path/to/buxfer/buxfer_server.py"]
     }
   }
 }
 ```
 
-### Optional: keep the token in your keychain
+Then completely quit and restart Claude Desktop.
 
-When the server starts with `BUXFER_TOKEN` set and the `keyring` package installed, it copies the token into your OS keychain (service `buxfer-mcp`, entry `api-token`) and logs that the `BUXFER_TOKEN` line can be removed from the config. After that the token is read from the keychain only.
+### 5. Sign in to Buxfer's website (for rules and transaction details)
 
-### Optional: website sign-in (rules and transaction details)
+Rules, memos, currencies and split flags come from Buxfer's website, not its public API, so they need a website session. In Claude, ask to **"sign in to Buxfer"** (tool `txSetSession`):
 
-Rules, memos, currencies and split flags come from Buxfer's website, not its public API, so they need a website session. Ask Claude to "sign in to Buxfer" (tool `txSetSession`). A browser window opens on Buxfer's login page; sign in there yourself. The window closes and the session is saved in your keychain (entry `web-session`). Your password is never read or stored. When the session expires, the rules tool asks you to sign in again; the other tools keep working with the API token.
+1. A browser window opens on Buxfer's login page, with a fresh, empty profile.
+2. Sign in there yourself, including any captcha or verification step.
+3. The window closes and the session is saved in your keychain (entry `web-session`). Claude's reply says which browser was used.
 
-The window uses Playwright's own Chromium if installed (`.venv/bin/playwright install chromium`, recommended: it never tries to update itself, which macOS may block with a "python3 was prevented from modifying" notice). Otherwise it uses your default browser if it is Chromium-based (Brave, Chrome, Edge, Vivaldi, Arc, Opera), then Chrome or Edge, always with a fresh, empty profile. With only Safari or Firefox, install Playwright's Chromium. On a machine without a keychain you can set `BUXFER_SESSION_COOKIE` instead (plain text, not recommended).
+Your password is never read or stored by the server, and the session never passes through Claude. When the session expires, the rules tool asks you to sign in again; the other tools keep working with the API token. Ask to "sign out of Buxfer's website" to remove the saved session.
+
+The window uses Playwright's Chromium if installed, otherwise your default browser if it is Chromium-based (Brave, Chrome, Edge, Vivaldi, Arc, Opera), then Chrome or Edge. With only Safari or Firefox, install Playwright's Chromium (step 1). Without a keychain you can set `BUXFER_SESSION_COOKIE` in the config instead (plain text, not recommended).
 
 See [docs/private-api.md](docs/private-api.md) for how Buxfer's website API works, and [docs/design-signin.md](docs/design-signin.md) for the design.
 
-### 4. Restart Claude Desktop
+### Updating
 
-Completely quit and restart the Claude Desktop application for the changes to take effect.
+```bash
+git pull
+.venv/bin/pip install -r requirements.txt
+```
+
+Then restart Claude Desktop.
 
 ## Usage
 
@@ -125,37 +141,43 @@ Once installed, you can interact with your Buxfer data using natural language in
 -   "List all expenses from last month"
 -   "Find all transactions tagged 'travel' from January 2024"
 -   "Show me pending transactions in my Credit Card account"
+-   "Show last week's transactions as raw JSON"
 
 ## Troubleshooting
 
 | Problem | Solution |
 | :--- | :--- |
 | **Server not showing up** | Restart Claude Desktop. Check `claude_desktop_config.json` syntax. Verify the `command` and `args` paths are absolute and correct. |
-| **"No Buxfer API token"** | Set `BUXFER_TOKEN` in the config (it moves to the keychain on next start), or add it to the keychain yourself. Verify token validity. |
+| **"No Buxfer API token"** | Save the token in the keychain (Installation step 3), or set `BUXFER_TOKEN` in the config. Check the token is still valid. |
 | **"Not signed in to Buxfer's website"** | Ask Claude to sign in to Buxfer (`txSetSession`). Only rules and transaction details need this. |
+| **"Couldn't open a browser"** | The message lists why each browser failed. Run `.venv/bin/playwright install chromium`. |
+| **"No OS keyring is available"** | Install a keychain service (Linux: GNOME Keyring or KWallet), or set `BUXFER_SESSION_COOKIE` / `BUXFER_TOKEN` in the config. |
+| **macOS: "python3 was prevented from modifying apps"** | An installed browser tried to update itself during sign-in; nothing was changed. Install Playwright's Chromium to avoid it. |
 | **Connection Refused** | Check your internet connection. |
 | **Module not found** | Ensure dependencies are installed (`pip install -r requirements.txt`) into the Python interpreter referenced by `command`. |
 
 ## Security
 
 -   **Token Safety**: Your Buxfer token and website session are sensitive. Never share them or commit them to version control.
--   **Local Storage**: Both are kept in your OS keychain when available; otherwise only in your local Claude configuration.
+-   **Local Storage**: Both are kept in your OS keychain when available; otherwise only in your local Claude configuration, as plain text.
 -   **No Passwords**: The server never reads or stores your Buxfer password. You type it into Buxfer's own page.
 -   **HTTPS**: All communication with Buxfer is encrypted via HTTPS.
 
 ## Running Tests
 
 ```bash
-pip install pytest
-python -m pytest tests/ -v
+.venv/bin/pip install pytest
+.venv/bin/python -m pytest tests/ -v
 ```
 
 ## Technical Details
 
--   **Language**: Python 3.11
+-   **Language**: Python 3.11+
 -   **Framework**: FastMCP
 -   **Transport**: stdio
--   **API**: Buxfer API v1
+-   **APIs**: Buxfer's public API v1 (token), and Buxfer's private website API for rules and transaction details (website session, read-only)
+-   **Credentials**: `keyring`
+-   **Sign-in window**: Playwright
 
 ## License
 
