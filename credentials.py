@@ -11,6 +11,15 @@ import logging
 import os
 
 logger = logging.getLogger("buxfer-server")
+_warned = set()  # plain-text warnings already logged (credentials are read on every call)
+
+
+def _env_get(name):
+    value = os.environ.get(name, "")
+    if value and name not in _warned:
+        _warned.add(name)
+        logger.warning(f"Using {name} from the environment (stored in plain text)")
+    return value
 
 SERVICE = "buxfer-mcp"
 TOKEN_ENTRY = "api-token"
@@ -74,20 +83,21 @@ def get_token():
     token = _keyring_get(TOKEN_ENTRY)
     if token:
         return token
-    token = os.environ.get(TOKEN_ENV, "")
-    if token:
-        logger.warning(f"Using {TOKEN_ENV} from the environment (stored in plain text)")
-    return token
+    return _env_get(TOKEN_ENV)
+
+
+def token_source():
+    """Where the API token comes from: "keyring", "config" (environment) or ""."""
+    if _keyring_get(TOKEN_ENTRY):
+        return "keyring"
+    return "config" if os.environ.get(TOKEN_ENV) else ""
 
 
 def get_session():
     cookie = _keyring_get(SESSION_ENTRY)
     if cookie:
         return cookie
-    cookie = os.environ.get(SESSION_ENV, "")
-    if cookie:
-        logger.warning(f"Using {SESSION_ENV} from the environment (stored in plain text)")
-    return cookie
+    return _env_get(SESSION_ENV)
 
 
 def set_session(cookie_header):

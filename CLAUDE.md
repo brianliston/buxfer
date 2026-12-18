@@ -13,19 +13,17 @@ This MCP server provides Claude with the ability to manage Buxfer financial tran
 - **Transport**: stdio (standard input/output)
 
 ### Security Features
-- **Token Authentication**: Uses pre-obtained Buxfer API token
-- **Environment Variables**: Credentials stored securely in Claude config
+- **Keyring Credentials**: API token and website session in the OS keyring (`credentials.py`); `BUXFER_TOKEN` / `BUXFER_SESSION_COOKIE` env vars are a plain-text fallback
+- **No Password Handling**: the server never reads or stores the Buxfer password; the person types it into Buxfer's own page (`buxfer_login.py`)
 - **HTTPS Only**: All API communications encrypted
-- **No Password Storage**: Only ephemeral tokens used
 
 ## Implementation Details
 
 ### Authentication Flow
-1. User obtains token via POST to `/api/login` with credentials
-2. Token stored in Claude Desktop config as environment variable
-3. Server reads token from `BUXFER_TOKEN` environment variable
-4. Token appended as query parameter to all API requests
-5. Buxfer validates token server-side for each request
+1. User obtains a token via POST to `/api/login` (README step 4) and saves it in the OS keyring (service `buxfer-mcp`, entry `api-token`)
+2. Server reads it on every request (so keyring changes apply without a restart) from the keyring, else from `BUXFER_TOKEN` (copied into the keyring once on start when possible)
+3. Token appended as query parameter to all public API requests
+4. Website session: `txSetSession` runs `buxfer_login.py` in its own process; it opens a Playwright browser window, waits for `GET /apix/session` to succeed, and saves the cookies to the keyring (entry `web-session`). `buxfer_apix.py` sends them as a `Cookie` header. `txSetSession` then checks the API token (`GET /api/tags`) and reports where it comes from
 
 ### API Communication Pattern
 ```python
@@ -122,10 +120,7 @@ All tools return formatted strings with:
       "command": "/absolute/path/to/buxfer-mcp-server/.venv/bin/python",
       "args": [
         "/absolute/path/to/buxfer-mcp-server/buxfer_server.py"
-      ],
-      "env": {
-        "BUXFER_TOKEN": "your_actual_token_here"
-      }
+      ]
     }
   }
 }
@@ -134,7 +129,7 @@ All tools return formatted strings with:
 ### Configuration Notes
 - The server runs directly via Python; Docker is not used.
 - `command` should point at the Python interpreter that has the dependencies installed (a `.venv` is recommended).
-- Token passed via the `env` object as `BUXFER_TOKEN`.
+- No `env` is needed when the token is in the keyring; `"env": {"BUXFER_TOKEN": "..."}` is the plain-text fallback.
 - Server name "buxfer" can be customized.
 
 ## Usage Patterns
@@ -219,7 +214,7 @@ All tools return formatted strings with:
 - Rate limiting may apply (not documented)
 
 ### Server Limitations
-- Read-only for most endpoints (except txSetTransaction)
+- Read-only for most endpoints (except txSetTransaction); the private API is read-only
 - No transaction deletion in current version
 - No reminder management
 - No loan/group/contact management
@@ -232,8 +227,8 @@ All tools return formatted strings with:
 
 ### Common Issues
 
-**"BUXFER_TOKEN not set"**
-- Check environment variable in config
+**"No Buxfer API token"**
+- Check the keyring entry (service `buxfer-mcp`, entry `api-token`) or `BUXFER_TOKEN` in the config
 - Verify no extra spaces in token
 - Confirm token hasn't expired
 
@@ -312,7 +307,7 @@ return format_new_data(result)
 ## Security Considerations
 
 ### Token Management
-- **Storage**: Only in local Claude config file
+- **Storage**: OS keyring; plain-text Claude config only as a fallback
 - **Transmission**: Only via HTTPS to Buxfer API
 - **Exposure**: Never logged or displayed
 - **Rotation**: Regenerate periodically for security
