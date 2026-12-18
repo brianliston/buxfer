@@ -72,12 +72,15 @@ def _playwright(fail_names):
 
 def test_launch_prefers_default_browser():
     with patch.object(default_browser, "chromium_default_browser", return_value="/Apps/Brave"):
-        assert buxfer_login.launch(_playwright(set())) == "/Apps/Brave"
+        assert buxfer_login.launch(_playwright(set()))[:2] == ("/Apps/Brave", "default browser (/Apps/Brave)")
 
 
 def test_launch_falls_back_in_order():
     with patch.object(default_browser, "chromium_default_browser", return_value=None):
-        assert buxfer_login.launch(_playwright({"chrome", "msedge"})) == "bundled"
+        browser, name, skipped = buxfer_login.launch(_playwright({"chrome", "msedge"}))
+    assert (browser, name) == ("bundled", "Playwright Chromium")
+    assert skipped[0] == "default browser: not Chromium-based or not found"
+    assert skipped[1].startswith("Chrome: RuntimeError: chrome missing")
 
 
 def test_launch_reports_every_reason():
@@ -85,5 +88,5 @@ def test_launch_reports_every_reason():
         with pytest.raises(RuntimeError) as ei:
             buxfer_login.launch(_playwright({"/Apps/Brave", "chrome", "msedge", "bundled"}))
     msg = str(ei.value)
-    assert "default browser: RuntimeError: /Apps/Brave missing" in msg
+    assert "default browser (/Apps/Brave): RuntimeError: /Apps/Brave missing" in msg
     assert "Playwright Chromium" in msg and "more detail" not in msg

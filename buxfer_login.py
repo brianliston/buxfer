@@ -50,17 +50,18 @@ def first_line(e):
 def launch(p):
     """Open a browser Playwright can drive: the default browser if Chromium-based
     (Brave, Chrome, Edge, ...), then Chrome, then Edge, then Playwright's Chromium.
-    Every attempt uses a fresh, temporary profile. Raises with each reason."""
+    Every attempt uses a fresh, temporary profile. Returns (browser, name, skipped);
+    raises with each reason if none opens."""
     attempts = []
     default_exe = default_browser.chromium_default_browser()
     if default_exe:
-        attempts.append(("default browser", {"executable_path": default_exe}))
+        attempts.append((f"default browser ({default_exe})", {"executable_path": default_exe}))
     attempts += [("Chrome", {"channel": "chrome"}), ("Edge", {"channel": "msedge"}),
                  ("Playwright Chromium", {})]
-    errors = []
+    errors = [] if default_exe else ["default browser: not Chromium-based or not found"]
     for name, options in attempts:
         try:
-            return p.chromium.launch(headless=False, **options)
+            return p.chromium.launch(headless=False, **options), name, errors
         except Exception as e:
             errors.append(f"{name}: {first_line(e)}")
     raise RuntimeError(" | ".join(errors))
@@ -78,7 +79,7 @@ def main():
 
     with sync_playwright() as p:
         try:
-            browser = launch(p)
+            browser, browser_name, skipped = launch(p)
         except Exception as e:
             return result(False, f"Couldn't open a browser ({e}). Use a Chromium-based browser "
                                  "(Brave, Chrome, Edge) or run: .venv/bin/playwright install chromium")
@@ -92,7 +93,8 @@ def main():
                 if "/login" not in page.url and signed_in(context):
                     if not credentials.set_session(cookie_header(context)):
                         return result(False, "Signed in, but the session couldn't be saved to the keyring.")
-                    return result(True, "Signed in to Buxfer's website; session saved to the OS keyring.")
+                    note = f" Used {browser_name}" + (f" (skipped: {'; '.join(skipped)})" if skipped else "") + "."
+                    return result(True, "Signed in to Buxfer's website; session saved to the OS keyring." + note)
                 page.wait_for_timeout(1000)
             return result(False, f"No sign-in after {TIMEOUT_SECONDS // 60} minutes; the window was closed.")
         except Exception:
